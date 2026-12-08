@@ -198,6 +198,14 @@ function ConvertFrom-JsonBestEffort {
     return $null
 }
 
+function Get-OptionalProperty {
+    param($Object, [string]$Name)
+    if ($null -eq $Object) { return $null }
+    $prop = $Object.PSObject.Properties[$Name]
+    if ($null -eq $prop) { return $null }
+    return $prop.Value
+}
+
 function Invoke-Driver {
     param(
         [Parameter(Mandatory = $true)][string]$PythonExe,
@@ -653,7 +661,8 @@ function Test-InputDataPresence {
     }
     if ($cfg.ExitCode -ne 0 -or -not $cfg.Object -or $cfg.Object.ok -ne $true) {
         $msg = 'Could not read effective mko_data_cleaner settings/config for input preflight.'
-        if ($cfg.Object -and $cfg.Object.error_message) { $msg += " $($cfg.Object.error_message)" }
+        $errorMessage = Get-OptionalProperty -Object $cfg.Object -Name 'error_message'
+        if ($errorMessage) { $msg += " $errorMessage" }
         elseif ($cfg.Text) { $msg += " $($cfg.Text)" }
         $next = 'Run Script 1 to initialize/fix the environment and default settings, or inspect user settings files, then rerun Script 2.'
         return [pscustomobject]@{
@@ -724,14 +733,15 @@ function Ensure-SettingsReady {
 
     $missingLike = $false
     if ($cfg.Object) {
-        if ($cfg.Object.error_type -eq 'SettingsNotInitializedError') { $missingLike = $true }
-        if ($cfg.Object.missing_files) { $missingLike = $true }
+        if ((Get-OptionalProperty -Object $cfg.Object -Name 'error_type') -eq 'SettingsNotInitializedError') { $missingLike = $true }
+        if (Get-OptionalProperty -Object $cfg.Object -Name 'missing_files') { $missingLike = $true }
     }
     if (-not $cfg.Object -and $cfg.Text -match 'SettingsNotInitializedError|missing|required file') { $missingLike = $true }
 
     if (-not $missingLike) {
         $msg = 'Settings preflight failed while checking default platformdirs settings.'
-        if ($cfg.Object -and $cfg.Object.error_message) { $msg += " $($cfg.Object.error_message)" }
+        $errorMessage = Get-OptionalProperty -Object $cfg.Object -Name 'error_message'
+        if ($errorMessage) { $msg += " $errorMessage" }
         elseif ($cfg.Text) { $msg += " $($cfg.Text)" }
         return [pscustomobject]@{
             Ok = $false
@@ -745,7 +755,8 @@ function Ensure-SettingsReady {
     $init = Invoke-Driver -PythonExe $PythonExe -DriverArgs @('--action', 'settings-init')
     if ($init.ParseError -or $init.ExitCode -ne 0 -or -not $init.Object -or $init.Object.ok -ne $true) {
         $msg = 'Automatic safe settings initialization failed.'
-        if ($init.Object -and $init.Object.error_message) { $msg += " $($init.Object.error_message)" }
+        $errorMessage = Get-OptionalProperty -Object $init.Object -Name 'error_message'
+        if ($errorMessage) { $msg += " $errorMessage" }
         elseif ($init.Text) { $msg += " $($init.Text)" }
         return [pscustomobject]@{
             Ok = $false
@@ -766,7 +777,8 @@ function Ensure-SettingsReady {
     $cfg2 = Invoke-Driver -PythonExe $PythonExe -DriverArgs @('--action', 'config-info')
     if ($cfg2.ExitCode -ne 0 -or -not $cfg2.Object -or $cfg2.Object.ok -ne $true) {
         $msg = 'Settings were initialized but effective config could not be read afterwards.'
-        if ($cfg2.Object -and $cfg2.Object.error_message) { $msg += " $($cfg2.Object.error_message)" }
+        $errorMessage = Get-OptionalProperty -Object $cfg2.Object -Name 'error_message'
+        if ($errorMessage) { $msg += " $errorMessage" }
         elseif ($cfg2.Text) { $msg += " $($cfg2.Text)" }
         return [pscustomobject]@{
             Ok = $false
@@ -860,15 +872,19 @@ function Invoke-CleaningRun {
     }
 
     if ($run.ExitCode -ne 0 -or $run.Object.ok -ne $true) {
-        $errType = [string]$run.Object.error_type
-        $errMsg = [string]$run.Object.error_message
+        $errType = [string](Get-OptionalProperty -Object $run.Object -Name 'error_type')
+        $errMsg = [string](Get-OptionalProperty -Object $run.Object -Name 'error_message')
         $details = @()
         if ($errType) { $details += "Error type: $errType" }
         if ($errMsg) { $details += "Error: $errMsg" }
-        if ($run.Object.hint) { $details += "Hint: $($run.Object.hint)" }
-        if ($run.Object.file_path) { $details += "File: $($run.Object.file_path)" }
-        if ($run.Object.step) { $details += "Step: $($run.Object.step)" }
-        if ($run.Object.actual_columns) { $details += "Actual columns: $([string]::Join(', ', @($run.Object.actual_columns)))" }
+        $hint = Get-OptionalProperty -Object $run.Object -Name 'hint'
+        if ($hint) { $details += "Hint: $hint" }
+        $filePath = Get-OptionalProperty -Object $run.Object -Name 'file_path'
+        if ($filePath) { $details += "File: $filePath" }
+        $stepValue = Get-OptionalProperty -Object $run.Object -Name 'step'
+        if ($stepValue) { $details += "Step: $stepValue" }
+        $actualColumns = Get-OptionalProperty -Object $run.Object -Name 'actual_columns'
+        if ($actualColumns) { $details += "Actual columns: $([string]::Join(', ', @($actualColumns)))" }
         $msg = 'Cleaning run failed.'
         if ($details.Count -gt 0) { $msg += ' ' + ($details -join ' | ') }
         elseif ($run.Text) { $msg += " Helper output: $($run.Text)" }
