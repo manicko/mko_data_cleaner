@@ -19,6 +19,11 @@ def progress_bar(message: str, current: int, total: int) -> None:
     """
     Displays a dynamic progress bar by overwriting the previous line.
 
+    Falls back to an ASCII rendering when the output stream cannot encode
+    the Unicode bar glyphs (e.g. cp1251 on Russian-locale Windows when
+    piped), and sanitizes the message if it is also unencodable. A progress
+    display must never abort processing.
+
     Args:
         message: Message to display (e.g. "Processing files", "Reading")
         current: Current progress step
@@ -31,14 +36,40 @@ def progress_bar(message: str, current: int, total: int) -> None:
     filled = percent // 5
     bar = "█" * filled + "░" * (20 - filled)
 
-    print(
-        f"\r[{bar}] {percent:3d}% ({current:,}/{total:,}) — {message} ",
-        end="",
-        flush=True,
-    )
+    try:
+        print(
+            f"\r[{bar}] {percent:3d}% ({current:,}/{total:,}) — {message} ",
+            end="",
+            flush=True,
+        )
+    except UnicodeEncodeError:
+        ascii_bar = "#" * filled + "-" * (20 - filled)
+        try:
+            print(
+                f"\r[{ascii_bar}] {percent:3d}% ({current:,}/{total:,}) - {message} ",
+                end="",
+                flush=True,
+            )
+        except UnicodeEncodeError:
+            safe_message = message.encode("ascii", "backslashreplace").decode("ascii")
+            try:
+                print(
+                    f"\r[{ascii_bar}] {percent:3d}% ({current:,}/{total:,}) - {safe_message} ",
+                    end="",
+                    flush=True,
+                )
+            except UnicodeEncodeError:
+                # Progress display must never abort processing; swallow any
+                # remaining encoding error from the final ASCII attempt.
+                pass
     # new line after finishing the progress
     if current == total:
-        print()
+        try:
+            print()
+        except UnicodeEncodeError:
+            # The trailing newline is ASCII, so this should not fail; guard
+            # anyway so an encoding error here never aborts processing.
+            pass
 
 
 def is_valid_name(name: str, pattern: str = ALLOWED_PATTERN) -> bool:

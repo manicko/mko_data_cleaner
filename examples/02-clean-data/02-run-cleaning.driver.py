@@ -17,7 +17,7 @@ from typing import Any
 
 
 def _emit(payload: dict[str, Any], exit_code: int = 0) -> int:
-    sys.stdout.write(json.dumps(payload, ensure_ascii=False, default=str) + "\n")
+    sys.stdout.write(json.dumps(payload, ensure_ascii=True, default=str) + "\n")
     sys.stdout.flush()
     return exit_code
 

@@ -291,7 +291,7 @@ class AppService:
                 engine="adbc",
                 if_table_exists="append",
             )
-            logger.debug(f"write_database → {rows_count:,} rows")
+            logger.debug(f"write_database -> {rows_count:,} rows")
         db_worker.db_adb_con.commit()
 
         return rows_count, 0
