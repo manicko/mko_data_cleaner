@@ -527,7 +527,7 @@ def test_run_cli_success(populated_settings, synthetic_report):
     )
     assert result.exit_code == 0, result.output
     assert "Report complete" in result.output
-    assert "3 loaded → 2 clean" in result.output
+    assert "3 loaded -> 2 clean" in result.output
 
 
 # ------------------------------------------------------------------- #
@@ -677,7 +677,7 @@ def test_run_cli_with_dict_path(
     )
     assert result.exit_code == 0, result.output
     assert "Report complete" in result.output
-    assert "3 loaded → 2 clean" in result.output
+    assert "3 loaded -> 2 clean" in result.output
 
 
 def test_dict_path_relative_resolves_against_report_dir(
@@ -1359,7 +1359,7 @@ def test_cli_deduplicate_flag_enables_when_config_false(
 
     assert result.exit_code == 0, result.output
     assert "Report complete" in result.output
-    assert "4 loaded → 2 clean" in result.output
+    assert "4 loaded -> 2 clean" in result.output
     normalized = " ".join(result.output.split())
     assert "1 duplicate(s) removed" in normalized
 
@@ -1377,7 +1377,7 @@ def test_cli_deduplicate_absent_with_config_false_is_off(
     )
 
     assert result.exit_code == 0, result.output
-    assert "4 loaded → 3 clean" in result.output
+    assert "4 loaded -> 3 clean" in result.output
     assert "duplicate(s) removed" not in result.output
 
 
@@ -1394,7 +1394,7 @@ def test_cli_deduplicate_absent_with_config_true_is_on(
     )
 
     assert result.exit_code == 0, result.output
-    assert "4 loaded → 2 clean" in result.output
+    assert "4 loaded -> 2 clean" in result.output
     # Rich wraps long lines at the console width; normalize whitespace so the
     # removal segment is matched regardless of where the wrap falls.
     normalized = " ".join(result.output.split())
@@ -1456,14 +1456,14 @@ def test_cli_no_deduplicate_is_rejected(tmp_path: Path, synthetic_report: Path):
 def test_cli_summary_line_without_dedup_keeps_legacy_substring(
     populated_settings: Path, synthetic_report: Path
 ):
-    """De-duplication off → the legacy ``3 loaded → 2 clean`` substring remains (D25)."""
+    """De-duplication off -> the legacy ``3 loaded -> 2 clean`` substring remains (D25)."""
     result = CliRunner().invoke(
         app,
         ["run", str(synthetic_report), "--settings-dir", str(populated_settings)],
     )
 
     assert result.exit_code == 0, result.output
-    assert "3 loaded → 2 clean" in result.output
+    assert "3 loaded -> 2 clean" in result.output
     assert "duplicate(s) removed" not in result.output
 
 
@@ -1480,7 +1480,7 @@ def test_cli_summary_line_with_dedup_shows_removed_segment(
     )
 
     assert result.exit_code == 0, result.output
-    assert "4 loaded → 2 clean" in result.output
+    assert "4 loaded -> 2 clean" in result.output
     normalized = " ".join(result.output.split())
     assert "1 duplicate(s) removed" in normalized
 
