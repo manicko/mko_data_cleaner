@@ -1,15 +1,16 @@
 ﻿#requires -Version 5.1
 <#
 .SYNOPSIS
-Minimal mko_data_cleaner runner driven by a neighboring INI file.
+Minimal mko_data_cleaner runner driven by neighboring INI file(s).
 
 .DESCRIPTION
-Reads 02-run-cleaning.ini (or -ConfigPath), validates required settings and
-paths, builds a temporary mko_data_cleaner settings directory from INI values,
-and runs "python -m mko_data_cleaner.app run" with explicit CLI options.
+Reads one INI config (or multiple 02-run-cleaning*.ini in the script folder),
+validates required settings and paths, builds a temporary mko_data_cleaner
+settings directory from INI values (unless [run] settings_dir is set), and runs
+"python -m mko_data_cleaner.app run" with explicit CLI options.
 
 The INI file is never modified. Temporary generated settings are removed after
-the run unless keep_temp_settings=true.
+each run unless keep_temp_settings=true.
 #>
 [CmdletBinding()]
 param(
@@ -18,9 +19,6 @@ param(
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
-
-$script:ExitCode = 1
-$script:TempSettingsBase = $null
 
 function Write-Step([string]$Message) {
     Write-Host ''
@@ -240,7 +238,6 @@ function New-TempSettingsBase([hashtable]$Ini) {
     $force = Parse-BoolValue (Get-IniValue $Ini 'options' 'force' 'false') 'options.force'
     $deduplicate = Parse-BoolValue (Get-IniValue $Ini 'options' 'deduplicate' 'false') 'options.deduplicate'
 
-    # Optional validation to fail early with clear messages.
     $allowedExt = @('csv', 'gz')
     if ($allowedExt -notcontains ([string]$ext).Trim().TrimStart('.').ToLowerInvariant()) {
         throw "Unsupported data_file_settings.extension '$ext'. Supported: csv, gz."
@@ -358,10 +355,8 @@ function Remove-TempSettings([string]$Path) {
     Remove-Item -LiteralPath $Path -Recurse -Force -ErrorAction SilentlyContinue
 }
 
-try {
-    Write-Step 'mko_data_cleaner minimal run (INI-driven)'
-
-    $configPathResolved = $ConfigPath
+function Invoke-MkoCleaningRun([string]$ConfigFilePath) {
+    $configPathResolved = $ConfigFilePath
     if (-not [System.IO.Path]::IsPathRooted($configPathResolved)) {
         $configPathResolved = Join-Path (Get-Location).Path $configPathResolved
     }
@@ -370,187 +365,333 @@ try {
     if (-not (Test-Path -LiteralPath $configPathResolved -PathType Leaf)) {
         throw "INI config file not found: $configPathResolved"
     }
+
     $iniDir = Split-Path -Parent $configPathResolved
-    Write-Info "Config: $configPathResolved"
+    $tempSettingsBase = $null
 
-    $ini = Read-IniFile -Path $configPathResolved
+    try {
+        Write-Info "Config: $configPathResolved"
 
-    # --- Required settings ---
-    $reportDirRaw = Get-TrimmedOrEmpty (Get-IniValue $ini 'run' 'report_dir' '')
-    if ([string]::IsNullOrWhiteSpace($reportDirRaw)) {
-        throw "Missing required setting [run] report_dir in '$configPathResolved'."
-    }
-    $reportDir = Resolve-PathFromBase -BaseDir $iniDir -PathText $reportDirRaw
-    if (-not (Test-Path -LiteralPath $reportDir -PathType Container)) {
-        throw "Report directory does not exist: $reportDir (from [run] report_dir='$reportDirRaw')."
-    }
-    $reportDir = (Resolve-Path -LiteralPath $reportDir).Path
-    Write-Ok "Report directory: $reportDir"
+        $ini = Read-IniFile -Path $configPathResolved
 
-    # --- Optional settings ---
-    $dictPathRaw = Get-TrimmedOrEmpty (Get-IniValue $ini 'run' 'dict_path' '')
-    $dictPath = $null
-    if (-not [string]::IsNullOrWhiteSpace($dictPathRaw)) {
-        $dictExpanded = [Environment]::ExpandEnvironmentVariables($dictPathRaw.Trim())
-        $dictCandidates = @()
-        if ([System.IO.Path]::IsPathRooted($dictExpanded)) {
-            $dictCandidates += [System.IO.Path]::GetFullPath($dictExpanded)
+        # --- Required settings ---
+        $reportDirRaw = Get-TrimmedOrEmpty (Get-IniValue $ini 'run' 'report_dir' '')
+        if ([string]::IsNullOrWhiteSpace($reportDirRaw)) {
+            throw "Missing required setting [run] report_dir in '$configPathResolved'."
+        }
+        $reportDir = Resolve-PathFromBase -BaseDir $iniDir -PathText $reportDirRaw
+        if (-not (Test-Path -LiteralPath $reportDir -PathType Container)) {
+            throw "Report directory does not exist: $reportDir (from [run] report_dir='$reportDirRaw')."
+        }
+        $reportDir = (Resolve-Path -LiteralPath $reportDir).Path
+        Write-Ok "Report directory: $reportDir"
+
+        # --- Optional settings ---
+        $dictPathRaw = Get-TrimmedOrEmpty (Get-IniValue $ini 'run' 'dict_path' '')
+        $dictPath = $null
+        if (-not [string]::IsNullOrWhiteSpace($dictPathRaw)) {
+            $dictExpanded = [Environment]::ExpandEnvironmentVariables($dictPathRaw.Trim())
+            $dictCandidates = @()
+            if ([System.IO.Path]::IsPathRooted($dictExpanded)) {
+                $dictCandidates += [System.IO.Path]::GetFullPath($dictExpanded)
+            } else {
+                # mko_data_cleaner resolves relative --dict-path against report_dir; try that first, then INI dir.
+                $dictCandidates += [System.IO.Path]::GetFullPath((Join-Path $reportDir $dictExpanded))
+                $dictCandidates += [System.IO.Path]::GetFullPath((Join-Path $iniDir $dictExpanded))
+            }
+            $dictResolved = $null
+            foreach ($cand in $dictCandidates) {
+                if (Test-Path -LiteralPath $cand -PathType Leaf) { $dictResolved = $cand; break }
+            }
+            if (-not $dictResolved) {
+                $checked = ($dictCandidates | ForEach-Object { " - $_" }) -join [Environment]::NewLine
+                throw "Dictionary file does not exist (from [run] dict_path='$dictPathRaw'). Checked:`n$checked"
+            }
+            $dictPath = (Resolve-Path -LiteralPath $dictResolved).Path
+            Write-Ok "Dictionary file: $dictPath"
         } else {
-            # mko_data_cleaner resolves relative --dict-path against report_dir; try that first, then INI dir.
-            $dictCandidates += [System.IO.Path]::GetFullPath((Join-Path $reportDir $dictExpanded))
-            $dictCandidates += [System.IO.Path]::GetFullPath((Join-Path $iniDir $dictExpanded))
+            Write-Info "Dictionary file: not set (module default from config data_paths.dict_file will be used)."
         }
-        $dictResolved = $null
-        foreach ($cand in $dictCandidates) {
-            if (Test-Path -LiteralPath $cand -PathType Leaf) { $dictResolved = $cand; break }
-        }
-        if (-not $dictResolved) {
-            $checked = ($dictCandidates | ForEach-Object { " - $_" }) -join [Environment]::NewLine
-            throw "Dictionary file does not exist (from [run] dict_path='$dictPathRaw'). Checked:`n$checked"
-        }
-        $dictPath = (Resolve-Path -LiteralPath $dictResolved).Path
-        Write-Ok "Dictionary file: $dictPath"
-    } else {
-        Write-Info "Dictionary file: not set (module default from config data_paths.dict_file will be used)."
-    }
 
-    $pythonExeRaw = Get-TrimmedOrEmpty (Get-IniValue $ini 'run' 'python_exe' '')
-    $pythonExe = Resolve-PythonExecutable -Requested $pythonExeRaw -IniDir $iniDir
-    if (-not $pythonExe) {
-        $hint = if ([string]::IsNullOrWhiteSpace($pythonExeRaw)) {
-            "Auto-detection did not find a working Python (tried py/python/python3). Set [run] python_exe or run 01-init-environment.ps1."
+        $pythonExeRaw = Get-TrimmedOrEmpty (Get-IniValue $ini 'run' 'python_exe' '')
+        $pythonExe = Resolve-PythonExecutable -Requested $pythonExeRaw -IniDir $iniDir
+        if (-not $pythonExe) {
+            $hint = if ([string]::IsNullOrWhiteSpace($pythonExeRaw)) {
+                "Auto-detection did not find a working Python (tried py/python/python3). Set [run] python_exe or run 01-init-environment.ps1."
+            } else {
+                "Configured python_exe '$pythonExeRaw' was not found or is not runnable."
+            }
+            throw "Python executable not found. $hint"
+        }
+        Write-Ok "Python: $pythonExe"
+
+        if (-not (Test-PythonHasMko -PythonExe $pythonExe)) {
+            throw "Python '$pythonExe' cannot import mko_data_cleaner. Run 01-init-environment.ps1 or set [run] python_exe to the correct interpreter."
+        }
+        Write-Ok "mko_data_cleaner import: OK"
+
+        # --- Settings dir: explicit or generated from INI ---
+        $settingsDirRaw = Get-TrimmedOrEmpty (Get-IniValue $ini 'run' 'settings_dir' '')
+        $settingsBaseDir = $null
+        $keepTemp = Parse-BoolValue (Get-IniValue $ini 'run' 'keep_temp_settings' 'false') 'run.keep_temp_settings'
+
+        $importFolder = Get-IniValue $ini 'data_paths' 'import_folder' 'raw_data'
+        $dataExtension = Get-IniValue $ini 'data_file_settings' 'extension' 'gz'
+        $defaultDictFile = Get-IniValue $ini 'data_paths' 'dict_file' 'dict/merged_dictionary.csv'
+
+        if (-not [string]::IsNullOrWhiteSpace($settingsDirRaw)) {
+            $settingsBaseDir = Resolve-PathFromBase -BaseDir $iniDir -PathText $settingsDirRaw
+            if (-not (Test-Path -LiteralPath $settingsBaseDir -PathType Container)) {
+                throw "Configured settings_dir does not exist: $settingsBaseDir (from [run] settings_dir='$settingsDirRaw')."
+            }
+            $settingsBaseDir = (Resolve-Path -LiteralPath $settingsBaseDir).Path
+            $appCfg = Join-Path $settingsBaseDir 'settings\app_config.json5'
+            $logCfg = Join-Path $settingsBaseDir 'settings\log_config.json5'
+            if (-not (Test-Path -LiteralPath $appCfg -PathType Leaf)) {
+                throw "settings_dir is missing settings/app_config.json5: $appCfg"
+            }
+            if (-not (Test-Path -LiteralPath $logCfg -PathType Leaf)) {
+                throw "settings_dir is missing settings/log_config.json5: $logCfg"
+            }
+            try {
+                $cfgObj = Get-Content -LiteralPath $appCfg -Raw | ConvertFrom-Json -ErrorAction Stop
+                if ($cfgObj.data_paths -and $cfgObj.data_paths.import_folder) { $importFolder = [string]$cfgObj.data_paths.import_folder }
+                if ($cfgObj.data_paths -and $cfgObj.data_paths.dict_file) { $defaultDictFile = [string]$cfgObj.data_paths.dict_file }
+                if ($cfgObj.data_file_settings -and $cfgObj.data_file_settings.extension) { $dataExtension = [string]$cfgObj.data_file_settings.extension }
+            } catch {
+                Write-Info "Warning: could not parse existing app_config.json5 for preflight ($($_.Exception.Message)). Using INI/default values for path checks."
+            }
+            Write-Ok "Settings dir (explicit): $settingsBaseDir"
+            Write-Info "INI [data_paths]/[data_file_settings]/[export_settings]/[read_settings.*]/[dict_file_settings]/[database_settings]/[options] values are NOT applied when settings_dir is set (the existing settings files are used as-is)."
         } else {
-            "Configured python_exe '$pythonExeRaw' was not found or is not runnable."
+            $temp = New-TempSettingsBase -Ini $ini
+            $tempSettingsBase = $temp.BaseDir
+            $settingsBaseDir = $temp.BaseDir
+            $importFolder = $temp.ImportFolder
+            $dataExtension = $temp.DataExtension
+            Write-Ok "Settings dir (generated from INI): $settingsBaseDir"
+            if ($keepTemp) {
+                Write-Info "keep_temp_settings=true: generated settings will be kept."
+            }
         }
-        throw "Python executable not found. $hint"
-    }
-    Write-Ok "Python: $pythonExe"
 
-    if (-not (Test-PythonHasMko -PythonExe $pythonExe)) {
-        throw "Python '$pythonExe' cannot import mko_data_cleaner. Run 01-init-environment.ps1 or set [run] python_exe to the correct interpreter."
-    }
-    Write-Ok "mko_data_cleaner import: OK"
-
-    # --- Settings dir: explicit or generated from INI ---
-    $settingsDirRaw = Get-TrimmedOrEmpty (Get-IniValue $ini 'run' 'settings_dir' '')
-    $settingsBaseDir = $null
-    $generatedTemp = $false
-    $keepTemp = Parse-BoolValue (Get-IniValue $ini 'run' 'keep_temp_settings' 'false') 'run.keep_temp_settings'
-
-    $importFolder = Get-IniValue $ini 'data_paths' 'import_folder' 'raw_data'
-    $dataExtension = Get-IniValue $ini 'data_file_settings' 'extension' 'gz'
-    $defaultDictFile = Get-IniValue $ini 'data_paths' 'dict_file' 'dict/merged_dictionary.csv'
-
-    if (-not [string]::IsNullOrWhiteSpace($settingsDirRaw)) {
-        $settingsBaseDir = Resolve-PathFromBase -BaseDir $iniDir -PathText $settingsDirRaw
-        if (-not (Test-Path -LiteralPath $settingsBaseDir -PathType Container)) {
-            throw "Configured settings_dir does not exist: $settingsBaseDir (from [run] settings_dir='$settingsDirRaw')."
+        # --- Validate effective paths/settings ---
+        $extNorm = ([string]$dataExtension).Trim().TrimStart('.')
+        if ([string]::IsNullOrWhiteSpace($extNorm)) {
+            throw "data_file_settings.extension is empty."
         }
-        $settingsBaseDir = (Resolve-Path -LiteralPath $settingsBaseDir).Path
-        $appCfg = Join-Path $settingsBaseDir 'settings\app_config.json5'
-        $logCfg = Join-Path $settingsBaseDir 'settings\log_config.json5'
-        if (-not (Test-Path -LiteralPath $appCfg -PathType Leaf)) {
-            throw "settings_dir is missing settings/app_config.json5: $appCfg"
+        $allowedExt = @('csv', 'gz')
+        if ($allowedExt -notcontains $extNorm.ToLowerInvariant()) {
+            throw "Unsupported data_file_settings.extension '$extNorm'. Supported: csv, gz."
         }
-        if (-not (Test-Path -LiteralPath $logCfg -PathType Leaf)) {
-            throw "settings_dir is missing settings/log_config.json5: $logCfg"
+
+        $importPath = Join-Path $reportDir $importFolder
+        if (-not (Test-Path -LiteralPath $importPath -PathType Container)) {
+            throw "Import folder does not exist: $importPath (data_paths.import_folder='$importFolder', report_dir='$reportDir')."
         }
-        # Read effective values from existing config for path preflight.
+        $importPath = (Resolve-Path -LiteralPath $importPath).Path
+        $inputFiles = @(Get-ChildItem -LiteralPath $importPath -File -Filter "*.$extNorm" -ErrorAction SilentlyContinue)
+        if ($inputFiles.Count -eq 0) {
+            $sample = @(Get-ChildItem -LiteralPath $importPath -File -ErrorAction SilentlyContinue | Select-Object -First 5 -ExpandProperty Name)
+            $sampleText = if ($sample.Count -gt 0) { " Existing files (sample): $($sample -join ', ')." } else { '' }
+            throw "No input files matching '*.$extNorm' were found in '$importPath'.$sampleText"
+        }
+        Write-Ok "Input files: $($inputFiles.Count) file(s) matching '*.$extNorm' in $importPath"
+
+        if ([string]::IsNullOrWhiteSpace($dictPathRaw)) {
+            $dictResolvedDefault = [System.IO.Path]::GetFullPath((Join-Path $reportDir $defaultDictFile))
+            if (-not (Test-Path -LiteralPath $dictResolvedDefault -PathType Leaf)) {
+                throw "Default dictionary file does not exist: $dictResolvedDefault (data_paths.dict_file='$defaultDictFile'). Set [run] dict_path or fix data_paths.dict_file."
+            }
+            Write-Ok "Dictionary file (default): $dictResolvedDefault"
+        }
+
+        # --- Build CLI args ---
+        $clear = Parse-BoolValue (Get-IniValue $ini 'options' 'clear_export_folder' 'false') 'options.clear_export_folder'
+        $force = Parse-BoolValue (Get-IniValue $ini 'options' 'force' 'false') 'options.force'
+        $deduplicate = Parse-BoolValue (Get-IniValue $ini 'options' 'deduplicate' 'false') 'options.deduplicate'
+        $verbose = Parse-BoolValue (Get-IniValue $ini 'options' 'verbose' 'true') 'options.verbose'
+
+        $cliArgs = @(
+            '-m', 'mko_data_cleaner.app', 'run',
+            $reportDir,
+            '--settings-dir', $settingsBaseDir
+        )
+        if ($dictPath) {
+            $cliArgs += @('--dict-path', $dictPath)
+        }
+        if ($clear) { $cliArgs += '--clear-export-folder' } else { $cliArgs += '--no-clear-export-folder' }
+        if ($force) { $cliArgs += '--force' } else { $cliArgs += '--no-force' }
+        if ($deduplicate) { $cliArgs += '--deduplicate' }
+        if ($verbose) {
+            $cliArgs += '--verbose'
+        } else {
+            Write-Info "Note: options.verbose=false requested, but mko_data_cleaner CLI has no --no-verbose flag; running with default CLI verbosity."
+        }
+
+        $displayArgs = foreach ($a in $cliArgs) {
+            if ($a -match '[\s"]') { '"' + ($a -replace '"', '\"') + '"' } else { $a }
+        }
+        Write-Step 'Execution'
+        Write-Info "Command: $pythonExe $($displayArgs -join ' ')"
+        Write-Host ''
+
+        # Run as a direct console child process (no PowerShell pipeline capture).
+        # This preserves live progress rendering in Windows PowerShell 5.1 consoles
+        # and prevents Python stdout from polluting this function's return value.
+        $psi = New-Object System.Diagnostics.ProcessStartInfo
+        $psi.FileName = $pythonExe
+        $quotedArgs = foreach ($a in $cliArgs) {
+            if ($null -eq $a -or $a.Length -eq 0) {
+                '""'
+            } elseif ($a -match '[\s"]') {
+                $escaped = $a -replace '(\\*)"', '$1$1\"'
+                $escaped = $escaped -replace '(\\+)$', '$1$1'
+                '"' + $escaped + '"'
+            } else {
+                $a
+            }
+        }
+        $psi.Arguments = ($quotedArgs -join ' ')
+        $psi.UseShellExecute = $false
+
+        $prevConsoleOutputEncoding = $null
+        $prevPythonIoEncoding = $null
+        $hadPythonIoEncoding = Test-Path -LiteralPath Env:\PYTHONIOENCODING
         try {
-            $cfgObj = Get-Content -LiteralPath $appCfg -Raw | ConvertFrom-Json -ErrorAction Stop
-            if ($cfgObj.data_paths -and $cfgObj.data_paths.import_folder) { $importFolder = [string]$cfgObj.data_paths.import_folder }
-            if ($cfgObj.data_paths -and $cfgObj.data_paths.dict_file) { $defaultDictFile = [string]$cfgObj.data_paths.dict_file }
-            if ($cfgObj.data_file_settings -and $cfgObj.data_file_settings.extension) { $dataExtension = [string]$cfgObj.data_file_settings.extension }
+            try { $prevConsoleOutputEncoding = [Console]::OutputEncoding } catch { $prevConsoleOutputEncoding = $null }
+            try { [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false) } catch { }
+            if ($hadPythonIoEncoding) { $prevPythonIoEncoding = $env:PYTHONIOENCODING }
+            $env:PYTHONIOENCODING = 'utf-8'
+
+            $proc = [System.Diagnostics.Process]::Start($psi)
+            if ($null -eq $proc) {
+                throw "Failed to start Python process: $pythonExe"
+            }
+            $proc.WaitForExit()
+            $exitCode = $proc.ExitCode
+        }
+        finally {
+            if ($hadPythonIoEncoding) {
+                $env:PYTHONIOENCODING = $prevPythonIoEncoding
+            } else {
+                Remove-Item -LiteralPath Env:\PYTHONIOENCODING -ErrorAction SilentlyContinue
+            }
+            if ($null -ne $prevConsoleOutputEncoding) {
+                try { [Console]::OutputEncoding = $prevConsoleOutputEncoding } catch { }
+            }
+        }
+        if ($exitCode -ne 0) {
+            throw "mko_data_cleaner exited with code $exitCode."
+        }
+
+        Write-Step 'Result'
+        Write-Ok "Cleaning completed successfully."
+        return 0
+    }
+    catch {
+        Write-Step 'Result'
+        Write-Fail $_.Exception.Message
+        if ($_.InvocationInfo -and $_.InvocationInfo.PositionMessage) {
+            Write-Host $_.InvocationInfo.PositionMessage.Trim()
+        }
+        return 1
+    }
+    finally {
+        $keepTempFinal = $false
+        try {
+            if (Test-Path -LiteralPath $configPathResolved -PathType Leaf) {
+                $iniForCleanup = Read-IniFile -Path $configPathResolved
+                $keepTempFinal = Parse-BoolValue (Get-IniValue $iniForCleanup 'run' 'keep_temp_settings' 'false') 'run.keep_temp_settings'
+            }
         } catch {
-            Write-Info "Warning: could not parse existing app_config.json5 for preflight ($($_.Exception.Message)). Using INI/default values for path checks."
+            # Ignore cleanup-setting parse errors; default is to remove temp.
         }
-        Write-Ok "Settings dir (explicit): $settingsBaseDir"
-        Write-Info "INI [data_paths]/[data_file_settings]/[export_settings]/[read_settings.*]/[dict_file_settings]/[database_settings]/[options] values are NOT applied when settings_dir is set (the existing settings files are used as-is)."
-    } else {
-        $temp = New-TempSettingsBase -Ini $ini
-        $script:TempSettingsBase = $temp.BaseDir
-        $settingsBaseDir = $temp.BaseDir
-        $generatedTemp = $true
-        $importFolder = $temp.ImportFolder
-        $dataExtension = $temp.DataExtension
-        Write-Ok "Settings dir (generated from INI): $settingsBaseDir"
-        if ($keepTemp) {
-            Write-Info "keep_temp_settings=true: generated settings will be kept."
+        if ($tempSettingsBase -and -not $keepTempFinal) {
+            Remove-TempSettings -Path $tempSettingsBase
+            Write-Info "Temporary settings removed: $($tempSettingsBase)"
+        } elseif ($tempSettingsBase -and $keepTempFinal) {
+            Write-Info "Temporary settings kept: $($tempSettingsBase)"
         }
     }
+}
 
-    # --- Validate effective paths/settings ---
-    $extNorm = ([string]$dataExtension).Trim().TrimStart('.')
-    if ([string]::IsNullOrWhiteSpace($extNorm)) {
-        throw "data_file_settings.extension is empty."
-    }
-    $allowedExt = @('csv', 'gz')
-    if ($allowedExt -notcontains $extNorm.ToLowerInvariant()) {
-        throw "Unsupported data_file_settings.extension '$extNorm'. Supported: csv, gz."
-    }
+$script:ExitCode = 1
+$explicitConfigPath = $MyInvocation.BoundParameters.ContainsKey('ConfigPath')
 
-    $importPath = Join-Path $reportDir $importFolder
-    if (-not (Test-Path -LiteralPath $importPath -PathType Container)) {
-        throw "Import folder does not exist: $importPath (data_paths.import_folder='$importFolder', report_dir='$reportDir')."
-    }
-    $importPath = (Resolve-Path -LiteralPath $importPath).Path
-    $inputFiles = @(Get-ChildItem -LiteralPath $importPath -File -Filter "*.$extNorm" -ErrorAction SilentlyContinue)
-    if ($inputFiles.Count -eq 0) {
-        $sample = @(Get-ChildItem -LiteralPath $importPath -File -ErrorAction SilentlyContinue | Select-Object -First 5 -ExpandProperty Name)
-        $sampleText = if ($sample.Count -gt 0) { " Existing files (sample): $($sample -join ', ')." } else { '' }
-        throw "No input files matching '*.$extNorm' were found in '$importPath'.$sampleText"
-    }
-    Write-Ok "Input files: $($inputFiles.Count) file(s) matching '*.$extNorm' in $importPath"
+try {
+    Write-Step 'mko_data_cleaner minimal run (INI-driven)'
 
-    # When dict_path is not explicitly set, validate the effective config/default dict path existence.
-    if ([string]::IsNullOrWhiteSpace($dictPathRaw)) {
-        $dictResolvedDefault = [System.IO.Path]::GetFullPath((Join-Path $reportDir $defaultDictFile))
-        if (-not (Test-Path -LiteralPath $dictResolvedDefault -PathType Leaf)) {
-            throw "Default dictionary file does not exist: $dictResolvedDefault (data_paths.dict_file='$defaultDictFile'). Set [run] dict_path or fix data_paths.dict_file."
+    if ($explicitConfigPath) {
+        $configPathResolved = $ConfigPath
+        if (-not [System.IO.Path]::IsPathRooted($configPathResolved)) {
+            $configPathResolved = Join-Path (Get-Location).Path $configPathResolved
         }
-        Write-Ok "Dictionary file (default): $dictResolvedDefault"
+        $configPathResolved = [System.IO.Path]::GetFullPath($configPathResolved)
+        $script:ExitCode = Invoke-MkoCleaningRun -ConfigFilePath $configPathResolved
     }
+    else {
+        $defaultConfigPath = Join-Path $PSScriptRoot '02-run-cleaning.ini'
+        $iniFiles = @(Get-ChildItem -LiteralPath $PSScriptRoot -File -Filter '02-run-cleaning*.ini' -ErrorAction SilentlyContinue | Sort-Object Name)
+        if ($iniFiles.Count -eq 0) {
+            throw "No config files found in '$PSScriptRoot' matching '02-run-cleaning*.ini'."
+        }
 
-    # --- Build CLI args ---
-    $clear = Parse-BoolValue (Get-IniValue $ini 'options' 'clear_export_folder' 'false') 'options.clear_export_folder'
-    $force = Parse-BoolValue (Get-IniValue $ini 'options' 'force' 'false') 'options.force'
-    $deduplicate = Parse-BoolValue (Get-IniValue $ini 'options' 'deduplicate' 'false') 'options.deduplicate'
-    $verbose = Parse-BoolValue (Get-IniValue $ini 'options' 'verbose' 'true') 'options.verbose'
+        $selectedConfigs = @()
+        if ($iniFiles.Count -eq 1) {
+            $selectedConfigs = @($iniFiles[0].FullName)
+            Write-Info "Found 1 config file, running it: $($iniFiles[0].Name)"
+        }
+        else {
+            Write-Host ''
+            Write-Host 'Available config files:'
+            for ($i = 0; $i -lt $iniFiles.Count; $i++) {
+                Write-Host ("  [{0}] {1}" -f ($i + 1), $iniFiles[$i].Name)
+            }
+            Write-Host '  [A] All'
+            Write-Host '  [Q] Quit'
+            Write-Host ''
+            $choice = Read-Host 'Select config number, A for all, or Q to quit'
+            $choiceTrim = Get-TrimmedOrEmpty $choice
+            if ([string]::IsNullOrWhiteSpace($choiceTrim) -or $choiceTrim -ieq 'Q') {
+                Write-Info 'Cancelled.'
+                $script:ExitCode = 0
+                exit $script:ExitCode
+            }
+            if ($choiceTrim -ieq 'A') {
+                $selectedConfigs = @($iniFiles | ForEach-Object { $_.FullName })
+            }
+            else {
+                $idx = 0
+                if (-not [int]::TryParse($choiceTrim, [ref]$idx)) {
+                    throw "Invalid selection: '$choiceTrim'. Enter a number, A, or Q."
+                }
+                if ($idx -lt 1 -or $idx -gt $iniFiles.Count) {
+                    throw "Selection out of range: $idx. Enter a number between 1 and $($iniFiles.Count), A, or Q."
+                }
+                $selectedConfigs = @($iniFiles[$idx - 1].FullName)
+            }
+        }
 
-    $cliArgs = @(
-        '-m', 'mko_data_cleaner.app', 'run',
-        $reportDir,
-        '--settings-dir', $settingsBaseDir
-    )
-    if ($dictPath) {
-        $cliArgs += @('--dict-path', $dictPath)
+        $script:ExitCode = 0
+        for ($i = 0; $i -lt $selectedConfigs.Count; $i++) {
+            $cfg = $selectedConfigs[$i]
+            if ($selectedConfigs.Count -gt 1) {
+                Write-Step ("Run {0}/{1}: {2}" -f ($i + 1), $selectedConfigs.Count, (Split-Path -Leaf $cfg))
+            }
+            $rc = Invoke-MkoCleaningRun -ConfigFilePath $cfg
+            if ($rc -ne 0) {
+                $script:ExitCode = $rc
+                Write-Fail "Stopping on first error (failed: $(Split-Path -Leaf $cfg))."
+                break
+            }
+        }
+
+        if ($script:ExitCode -eq 0 -and $selectedConfigs.Count -gt 1) {
+            Write-Step 'Result'
+            Write-Ok "All selected configs completed successfully ($($selectedConfigs.Count) run(s))."
+        }
     }
-    if ($clear) { $cliArgs += '--clear-export-folder' } else { $cliArgs += '--no-clear-export-folder' }
-    if ($force) { $cliArgs += '--force' } else { $cliArgs += '--no-force' }
-    if ($deduplicate) { $cliArgs += '--deduplicate' }
-    # Current CLI exposes --verbose but no --no-verbose (default is verbose).
-    if ($verbose) {
-        $cliArgs += '--verbose'
-    } else {
-        Write-Info "Note: options.verbose=false requested, but mko_data_cleaner CLI has no --no-verbose flag; running with default CLI verbosity."
-    }
-
-    $displayArgs = foreach ($a in $cliArgs) {
-        if ($a -match '[\s"]') { '"' + ($a -replace '"', '\"') + '"' } else { $a }
-    }
-    Write-Step 'Execution'
-    Write-Info "Command: $pythonExe $($displayArgs -join ' ')"
-    Write-Host ''
-
-    & $pythonExe @cliArgs
-    $exit = $LASTEXITCODE
-    if ($exit -ne 0) {
-        throw "mko_data_cleaner exited with code $exit."
-    }
-
-    Write-Step 'Result'
-    Write-Ok "Cleaning completed successfully."
-    $script:ExitCode = 0
 }
 catch {
     Write-Step 'Result'
@@ -560,32 +701,14 @@ catch {
     }
     $script:ExitCode = 1
 }
-finally {
-    $keepTemp = $false
-    try {
-        if (Test-Path -LiteralPath $configPathResolved -PathType Leaf) {
-            $iniForCleanup = Read-IniFile -Path $configPathResolved
-            $keepTemp = Parse-BoolValue (Get-IniValue $iniForCleanup 'run' 'keep_temp_settings' 'false') 'run.keep_temp_settings'
-        }
-    } catch {
-        # Ignore cleanup-setting parse errors; default is to remove temp.
-    }
-    if ($script:TempSettingsBase -and -not $keepTemp) {
-        Remove-TempSettings -Path $script:TempSettingsBase
-        Write-Info "Temporary settings removed: $($script:TempSettingsBase)"
-    } elseif ($script:TempSettingsBase -and $keepTemp) {
-        Write-Info "Temporary settings kept: $($script:TempSettingsBase)"
-    }
-    Write-Host ''
-    Write-Host "Exit code: $($script:ExitCode)"
-}
 
+Write-Host ''
+Write-Host "Exit code: $($script:ExitCode)"
 try {
     Write-Host ''
     [void](Read-Host 'Press Enter to close')
 } catch {
     # Non-interactive host: ignore.
 }
-
 exit $script:ExitCode
 
