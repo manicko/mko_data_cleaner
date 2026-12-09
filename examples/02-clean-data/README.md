@@ -27,9 +27,10 @@ Bootstraps the local environment in three idempotent steps.
    - Requires `git` to be usable in the current session.
    - Detects a fully satisfiable toolchain in priority order: `uv` -> `pipx` -> `py`/`python` with `pip` and Python >= 3.12. If none is available, the script fails with an actionable error.
    - Installs/updates **latest default-branch HEAD** from `https://github.com/manicko/mko_data_cleaner.git` on each run using a forced-refresh strategy appropriate to the selected tool:
-     - `uv`: `uv pip install --python <target> --upgrade --force-reinstall --no-cache-dir git+https://github.com/manicko/mko_data_cleaner.git`
+     - `uv` into an existing virtual environment: `uv pip install --python <target> --upgrade --force-reinstall --no-cache-dir git+https://github.com/manicko/mko_data_cleaner.git` (only when `<target>` is already in a venv).
+     - `uv` detected with a system Python (not in a venv): Script 1 does not run `uv` against system site-packages (uv has no `--user`); it falls back to `<target> -m pip install --upgrade --force-reinstall --no-cache-dir --user git+https://github.com/manicko/mko_data_cleaner.git`, installing into user site-packages. The fallback requires pip on that interpreter (`<target> -m ensurepip --upgrade` if missing); otherwise Script 1 fails the Package step without attempting a system install.
      - `pipx`: `pipx install --force --python <target> git+https://github.com/manicko/mko_data_cleaner.git`
-     - `pip`: `<python> -m pip install --upgrade --force-reinstall --no-cache-dir git+https://github.com/manicko/mko_data_cleaner.git`
+     - `pip`: `<python> -m pip install --upgrade --force-reinstall --no-cache-dir [--user] git+https://github.com/manicko/mko_data_cleaner.git`, where `--user` is added only when `<python>` is not in a venv (pip rejects `--user` inside a venv).
    - Reports selected toolchain, install source/ref policy, target/verified interpreter, installed version when discoverable, and source commit when discoverable from environment metadata (best effort).
 
 3. **Default user settings initialization**

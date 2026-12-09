@@ -435,6 +435,17 @@ function Test-PipAvailable {
     return ($res.ExitCode -eq 0)
 }
 
+function Test-PythonInVirtualEnv {
+    # Mirrors init.ps1 Test-TargetInVirtualEnv: $true when sys.prefix differs
+    # from sys.base_prefix. Inside a venv, site-packages is writable and pip
+    # rejects --user; for a system Python, pip needs --user instead.
+    param([string]$PythonExe)
+    if (-not $PythonExe) { return $false }
+    $res = Invoke-External -FilePath $PythonExe -Arguments @('-c', 'import sys; print(sys.prefix != sys.base_prefix)')
+    if ($res.ExitCode -ne 0) { return $false }
+    return (([string]$res.Output).Trim() -eq 'True')
+}
+
 function Get-PipxVenvPython {
     # Best-effort resolution of pipx venv Python for mko_data_cleaner.
     $venvsRoot = $null
@@ -617,26 +628,61 @@ function Invoke-PackageStep {
     $selected = $null
     if ($hasUv) {
         $basePy = $targets[0]
+        # uv has no --user/user-scheme support, so it must never target a
+        # system interpreter's site-packages. When the base Python is not in
+        # a venv, fall back to pip --user (mirrors init.ps1), which requires
+        # pip on that exact interpreter; fail closed if pip is missing.
+        $pipUserArgs = @()
+        $uvBaseInVirtualEnv = Test-PythonInVirtualEnv -PythonExe $basePy.Executable
+        if (-not $uvBaseInVirtualEnv) { $pipUserArgs = @('--user') }
+        $usePipUserFallback = (-not $uvBaseInVirtualEnv)
+        if ($usePipUserFallback) {
+            $basePyHasPip = ($pipTarget -and ($pipTarget.Executable -eq $basePy.Executable))
+            if (-not $basePyHasPip) {
+                $msg = "uv was detected, but the selected Python '$($basePy.Executable)' (Python $($basePy.Version)) is a system interpreter (not in a virtual environment) and pip is unavailable for it. uv cannot install with --user into user site-packages, so the pip --user fallback cannot run and no install into system site-packages will be attempted."
+                $next = "Run '$($basePy.Executable) -m ensurepip --upgrade' (or 'py -3 -m ensurepip --upgrade' for that interpreter), ensure pip is available, then rerun this script."
+                Set-Failure -Step 'Package' -Message $msg -NextAction $next
+                $script:PackageSummary = 'Failed: uv detected but pip unavailable for uv-selected system Python; pip --user fallback cannot run.'
+                Write-Fail $msg
+                Write-Host "Next action: $next"
+                return
+            }
+            Write-Info 'Selected Python is not in a virtual environment; uv does not support --user, so the pip --user fallback will be used to install into user site-packages.'
+            $uvDescription = "pip install --user into $($basePy.Executable) (Python $($basePy.Version)) (pip --user fallback because uv was detected but uv does not support --user for a system Python)"
+        } else {
+            $uvDescription = "uv pip install into $($basePy.Executable) (Python $($basePy.Version))"
+        }
         $selected = [pscustomobject]@{
-            Installer    = 'uv'
-            BasePython   = $basePy
-            VerifyPython = $basePy.Executable
-            Description  = "uv pip install into $($basePy.Executable) (Python $($basePy.Version))"
+            Installer            = 'uv'
+            BasePython           = $basePy
+            VerifyPython         = $basePy.Executable
+            Description          = $uvDescription
+            PipUserArgs          = $pipUserArgs
+            UsePipUserFallback   = $usePipUserFallback
         }
     } elseif ($hasPipx) {
         $basePy = $targets[0]
         $selected = [pscustomobject]@{
-            Installer    = 'pipx'
-            BasePython   = $basePy
-            VerifyPython = $null # resolved after install (best effort)
-            Description  = "pipx install using $($basePy.Executable) (Python $($basePy.Version))"
+            Installer            = 'pipx'
+            BasePython           = $basePy
+            VerifyPython         = $null # resolved after install (best effort)
+            Description          = "pipx install using $($basePy.Executable) (Python $($basePy.Version))"
+            PipUserArgs          = @()
+            UsePipUserFallback   = $false
         }
     } elseif ($pipTarget) {
+        # pip rejects --user inside a venv (mirrors init.ps1 $pipUserArgs).
+        $pipUserArgs = @()
+        if (-not (Test-PythonInVirtualEnv -PythonExe $pipTarget.Executable)) { $pipUserArgs = @('--user') }
+        $pipDescription = "pip install into $($pipTarget.Executable) (Python $($pipTarget.Version))"
+        if ($pipUserArgs.Count -gt 0) { $pipDescription = "pip install --user into $($pipTarget.Executable) (Python $($pipTarget.Version))" }
         $selected = [pscustomobject]@{
-            Installer    = 'pip'
-            BasePython   = $pipTarget
-            VerifyPython = $pipTarget.Executable
-            Description  = "pip install into $($pipTarget.Executable) (Python $($pipTarget.Version))"
+            Installer            = 'pip'
+            BasePython           = $pipTarget
+            VerifyPython         = $pipTarget.Executable
+            Description          = $pipDescription
+            PipUserArgs          = $pipUserArgs
+            UsePipUserFallback   = $false
         }
     } else {
         $msg = 'No supported package toolchain is fully satisfiable. Found Python >= 3.12 but pip is unavailable for pip-based install, and neither uv nor pipx is available.'
@@ -648,23 +694,35 @@ function Invoke-PackageStep {
         return
     }
 
-    Write-Info "Selected toolchain: $($selected.Installer)"
+    if ($selected.UsePipUserFallback) {
+        Write-Info 'Selected toolchain: uv detected, using pip --user fallback for system Python'
+    } else {
+        Write-Info "Selected toolchain: $($selected.Installer)"
+    }
     Write-Info "Install plan: $($selected.Description)"
     Write-Info "Install source/ref policy: $script:PackageSourcePolicy"
     Write-Info "VCS URL: $script:PackageVcsUrl"
 
     $installResult = $null
     if ($selected.Installer -eq 'uv') {
-        $installArgs = @(
-            'pip', 'install',
-            '--python', $selected.BasePython.Executable,
-            '--upgrade',
-            '--force-reinstall',
-            '--no-cache-dir',
-            $script:PackageVcsUrl
-        )
-        Write-Info "Running: uv $($installArgs -join ' ')"
-        $installResult = Invoke-External -FilePath 'uv' -Arguments $installArgs
+        if ($selected.UsePipUserFallback) {
+            # System Python (not in a venv): never point uv at system
+            # site-packages; install via pip --user instead (mirrors init.ps1).
+            $installArgs = @('-m', 'pip', 'install', '--upgrade', '--force-reinstall', '--no-cache-dir') + $selected.PipUserArgs + @($script:PackageVcsUrl)
+            Write-Info "Running: $($selected.BasePython.Executable) $($installArgs -join ' ')"
+            $installResult = Invoke-External -FilePath $selected.BasePython.Executable -Arguments $installArgs
+        } else {
+            $installArgs = @(
+                'pip', 'install',
+                '--python', $selected.BasePython.Executable,
+                '--upgrade',
+                '--force-reinstall',
+                '--no-cache-dir',
+                $script:PackageVcsUrl
+            )
+            Write-Info "Running: uv $($installArgs -join ' ')"
+            $installResult = Invoke-External -FilePath 'uv' -Arguments $installArgs
+        }
     } elseif ($selected.Installer -eq 'pipx') {
         $installArgs = @(
             'install',
@@ -675,13 +733,7 @@ function Invoke-PackageStep {
         Write-Info "Running: pipx $($installArgs -join ' ')"
         $installResult = Invoke-External -FilePath 'pipx' -Arguments $installArgs
     } elseif ($selected.Installer -eq 'pip') {
-        $installArgs = @(
-            '-m', 'pip', 'install',
-            '--upgrade',
-            '--force-reinstall',
-            '--no-cache-dir',
-            $script:PackageVcsUrl
-        )
+        $installArgs = @('-m', 'pip', 'install', '--upgrade', '--force-reinstall', '--no-cache-dir') + $selected.PipUserArgs + @($script:PackageVcsUrl)
         Write-Info "Running: $($selected.BasePython.Executable) $($installArgs -join ' ')"
         $installResult = Invoke-External -FilePath $selected.BasePython.Executable -Arguments $installArgs
     }
@@ -728,7 +780,9 @@ function Invoke-PackageStep {
     $installerOk = ($installResult -and $installResult.ExitCode -eq 0)
     $overallOk = $installerOk -and (($verifyPython -and $probeOk) -or (-not $verifyPython))
 
-    $summary = "Toolchain: $($selected.Installer). Target/base interpreter: $($selected.BasePython.Executable) (Python $($selected.BasePython.Version))."
+    $toolchainDisplay = $selected.Installer
+    if ($selected.UsePipUserFallback) { $toolchainDisplay = 'uv (pip --user fallback for system Python)' }
+    $summary = "Toolchain: $toolchainDisplay. Target/base interpreter: $($selected.BasePython.Executable) (Python $($selected.BasePython.Version))."
     $summary += " Source/ref policy: $script:PackageSourcePolicy"
     if ($installResult) { $summary += " Installer exit code: $($installResult.ExitCode)." }
     if ($verifyPython) { $summary += " Verified interpreter: $verifyPython." }

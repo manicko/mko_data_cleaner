@@ -29,6 +29,24 @@ param()
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Continue'
 
+# ----------------------------- Console / encoding hardening -----------------
+# Reduce Windows cp125x/charmap encoding failures when launching Python and
+# when printing text that may include Unicode. Best-effort only.
+try {
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    [Console]::OutputEncoding = $utf8NoBom
+    [Console]::InputEncoding = $utf8NoBom
+    $OutputEncoding = $utf8NoBom
+} catch { }
+try {
+    $env:PYTHONUTF8 = '1'
+    $env:PYTHONIOENCODING = 'utf-8'
+} catch { }
+# Attempt to switch the console code page to UTF-8 (Windows). Ignore failures.
+try {
+    $null = & chcp 65001 2>$null
+} catch { }
+
 # ----------------------------- Constants -----------------------------------
 $script:ScriptName = '02-run-cleaning.ps1'
 $script:ScriptRoot = $PSScriptRoot
