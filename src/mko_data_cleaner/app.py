@@ -1,5 +1,5 @@
 """
-mko_data_cleaner — основной публичный интерфейс
+mko_data_cleaner - main public interface
 """
 
 import sys
@@ -17,16 +17,19 @@ from mko_data_cleaner.core.utils import list_files_in_directory
 # Jupyter / ipykernel replaces sys.stdout (and sys.stderr) with an OutStream-like
 # object that does not implement reconfigure(). The previous unconditional call
 # raised AttributeError at import time and broke `import mko_data_cleaner` inside
-# any kernel — the project's primary "Jupyter pipeline step" entry point. Guard
+# any kernel - the project's primary "Jupyter pipeline step" entry point. Guard
 # the call so it only reconfigures real terminal streams; kernels skip it
 # (line buffering is irrelevant inside a kernel).
 if hasattr(sys.stdout, "reconfigure"):
-    sys.stdout.reconfigure(line_buffering=True)
+    try:
+        sys.stdout.reconfigure(line_buffering=True, encoding="utf-8", errors="replace")
+    except Exception:
+        pass
 
 console = Console()
 app = typer.Typer(
     name="mko-data-cleaner",
-    help="Инструмент для дополнительной очистки и подготовки массивов данных Mediascope (TV / TV_REG).",
+    help="Tool for additional cleaning and preparation of Mediascope (TV / TV_REG) data arrays.",
     add_completion=True,
 )
 
@@ -34,7 +37,7 @@ app = typer.Typer(
 @app.command()
 def init(
     force: bool = typer.Option(
-        False, "--force", "-f", help="Перезаписать существующие файлы"
+        False, "--force", "-f", help="Overwrite existing files"
     ),
     settings_dir: Annotated[
         Path | None,
@@ -46,16 +49,16 @@ def init(
         ),
     ] = None,
 ):
-    """Инициализировать пользовательские настройки"""
+    """Initialize user settings."""
     path = init_project(force=force, settings_dir=settings_dir)
-    console.print(f"[green]✅ Настройки инициализированы:[/green] {path}")
+    console.print(f"[green]Settings initialized:[/green] {path}")
 
 
 @app.command()
 def run(
     report: Annotated[
         Path,
-        typer.Argument(exists=True, dir_okay=True, help="Путь к директории отчета"),
+        typer.Argument(exists=True, dir_okay=True, help="Path to the report directory"),
     ],
     verbose: bool = typer.Option(True, "--verbose", "-v"),
     settings_dir: Annotated[
@@ -94,9 +97,9 @@ def run(
         help="Remove duplicate rows (identical across all columns) before cleaning.",
     ),
 ):
-    """Запустить выгрузку отчёта"""
+    """Run report processing."""
     if verbose:
-        console.print(f"[blue]▶ Запуск отчёта:[/blue] {report.name}")
+        console.print(f"[blue]Running report:[/blue] {report.name}")
 
     # The service is created via the factory; SettingsNotInitializedError is
     # propagated when user settings are not initialized.
@@ -111,19 +114,19 @@ def run(
     try:
         result = service.run_report(report)
         summary = (
-            f"{result.rows_loaded:,} loaded → {result.rows_exported:,} clean "
-            f"({result.duration:.1f}s) ↠ {result.export_dir}"
+            f"{result.rows_loaded:,} loaded -> {result.rows_exported:,} clean "
+            f"({result.duration:.1f}s) -> {result.export_dir}"
         )
         if result.rows_removed_duplicates > 0:
             # OQ-A working assumption: surface the removal count so the user can
             # audit the de-duplication step. The active-but-zero-removed case is
             # intentionally silent: nothing was removed, so no audit trail is
             # needed and the summary stays identical to a non-dedup run.
-            summary += f" · {result.rows_removed_duplicates:,} duplicate(s) removed"
-        console.print(f"[green]✅ Report complete:[/green] {summary}")
+            summary += f" | {result.rows_removed_duplicates:,} duplicate(s) removed"
+        console.print(f"[green]Report complete:[/green] {summary}")
 
     except Exception as e:
-        console.print(f"[red]❌ Ошибка:[/red] {e}")
+        console.print(f"[red]Error:[/red] {e}")
         raise typer.Exit(1) from e
 
 
@@ -139,13 +142,13 @@ def list_settings(
         ),
     ] = None,
 ):
-    """Show settings files in the user settings directory"""
+    """Show settings files in the user settings directory."""
     app_paths = build_app_paths(settings_dir)
     settings_path = app_paths.user_settings_dir
 
     if not settings_path.is_dir():
         console.print(
-            f"[yellow]⚠ Settings directory not found: {settings_path}[/yellow]"
+            f"[yellow]Settings directory not found:[/yellow] {settings_path}"
         )
         console.print("Run `mko-data-cleaner init` to create settings.")
         return
@@ -157,7 +160,7 @@ def list_settings(
         console.print("[yellow]No settings files found[/yellow]")
         return
     for f in sorted(files):
-        console.print(f"• {f.name}")
+        console.print(f"- {f.name}")
 
 
 # Public API

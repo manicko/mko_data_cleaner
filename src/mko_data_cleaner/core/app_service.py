@@ -77,7 +77,7 @@ class AppService:
 
         Returns ``False`` when stdout is not a TTY (e.g. piped output, test
         runners) or when running inside a Jupyter kernel (``ipykernel``).
-        See spec §5.5.
+        See spec section 5.5.
         """
         if "ipykernel" in sys.modules:
             return False
@@ -86,7 +86,7 @@ class AppService:
     def _clear_export_files(self, table_name: str, export_suffix: str) -> int:
         """Delete tool-output files from the export folder.
 
-        Only files matching ``<table_name>_*.<export_suffix>`` are deleted —
+        Only files matching ``<table_name>_*.<export_suffix>`` are deleted -
         never all files, never files with a different prefix.
         Returns the number of files deleted.
         """
@@ -102,19 +102,19 @@ class AppService:
     def _handle_export_folder(self) -> None:
         """Inspect and optionally clean the export folder before processing.
 
-        Implements the four-scenario truth table from spec §5.2, governing
+        Implements the four-scenario truth table from spec section 5.2, governing
         combinations of ``clear_export_folder`` and ``force`` with interactive
         terminal detection.
 
         Raises:
-            ExportFolderConflictError: When the run must be aborted — either
+            ExportFolderConflictError: When the run must be aborted - either
                 the user declined a confirmation prompt or the context is
                 non-interactive with no clear/force override set.
         """
         clear = self._resolved_clear_export_folder()
         force = self._resolved_force()
 
-        # R9: missing or empty folder → proceed silently
+        # R9: missing or empty folder -> proceed silently
         if not self.export_path.exists() or not any(self.export_path.iterdir()):
             return
 
@@ -130,7 +130,7 @@ class AppService:
 
         count = len(same_suffix_files)
         table_name = self.app_config.database_settings.table_name  # R4
-        interactive = self._is_interactive()  # §5.5
+        interactive = self._is_interactive()  # section 5.5
 
         if clear:
             # Scenarios 2 & 4: clear_export_folder = true
@@ -178,7 +178,7 @@ class AppService:
                     default=False,
                 ):
                     raise ExportFolderConflictError("Processing cancelled by user.")
-                # Accept → proceed without clearing
+                # Accept -> proceed without clearing
                 return
             # Scenario 1 (non-interactive): abort
             raise ExportFolderConflictError(
@@ -299,10 +299,7 @@ class AppService:
     def run_report(self, data_path: str | Path) -> ReportResult:
         start_time = datetime.now().replace(microsecond=0)
         t_start = perf_counter()
-        print(
-            f"\n{'-' * 10}  Обработка стартовала: {start_time} {'-' * 10}\n",
-            flush=True,
-        )
+        logger.info("Processing started: %s", start_time)
         self.base_path = data_path
         if self._dict_path is not None and not self.dict_path.is_file():
             raise FileNotFoundError(
@@ -362,7 +359,7 @@ class AppService:
             ):
                 logger.warning(
                     "Index column '%s' not found in data columns %s. "
-                    "Proceeding without index/melt — cleaning will apply to the "
+                    "Proceeding without index/melt - cleaning will apply to the "
                     "full dataset.",
                     db_worker.index_column,
                     db_worker.data_tbl_columns,
@@ -470,10 +467,8 @@ class AppService:
             # synchronizing and exporting
 
             t_export = perf_counter()
-            print(
-                "Synchronizing the index table with the data table is in progress. "
-                "Please be patient, this may take some time.",
-                flush=True,
+            logger.info(
+                "Synchronizing the index table with the data table. This may take some time."
             )
             db_worker.sync_with_data_table()
 
@@ -485,10 +480,10 @@ class AppService:
             timings["export"] = perf_counter() - t_export
 
         end_time = datetime.now().replace(microsecond=0)
-        print(
-            f"\n{'-' * 10}  Обработка завершена: {end_time}. "
-            f"Общее время: {end_time - start_time} {'-' * 10}\n",
-            flush=True,
+        logger.info(
+            "Processing finished: %s. Total time: %s",
+            end_time,
+            end_time - start_time,
         )
 
         return ReportResult(

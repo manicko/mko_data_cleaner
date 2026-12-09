@@ -229,8 +229,12 @@ class DBWorker:
             self.db_con.cursor().close()
             self.db_con.commit()
         except sqlite3.Error as err:
-            logging.error(
-                f"SQL Error {err}, Query = ' {query} ', Terms =' {params} ' {traceback.format_exc()}"
+            logger.error(
+                "SQL Error %s, Query = '%s', Terms = '%s' %s",
+                err,
+                query,
+                params,
+                traceback.format_exc(),
             )
             raise err
         else:
@@ -259,7 +263,7 @@ class DBWorker:
                 return True
             return False
         except sqlite3.Error:
-            logging.error(traceback.format_exc())
+            logger.error(traceback.format_exc())
             return False
 
     def drop_tables(self, *tbl_names) -> dict[str, bool]:
@@ -345,8 +349,7 @@ class DBWorker:
         """
         query = f"SELECT * FROM {tbl_name} LIMIT {limit}"
         for tbl_row in self.perform_query(query):
-            print(f"These are sample rows for {tbl_name}", flush=True)
-            print(tbl_row, flush=True)
+            logger.debug("Sample row for %s: %s", tbl_name, tbl_row)
 
     def get_table_columns(self, tbl_name: str) -> list:
         """
