@@ -14,7 +14,7 @@ each run unless keep_temp_settings=true.
 #>
 [CmdletBinding()]
 param(
-    [string]$ConfigPath = (Join-Path $PSScriptRoot '02-run-cleaning.ini')
+    [string]$ConfigPath = ''
 )
 
 Set-StrictMode -Version Latest
@@ -29,6 +29,18 @@ function Write-Step([string]$Message) {
 function Write-Info([string]$Message) { Write-Host "[INFO] $Message" }
 function Write-Ok([string]$Message)   { Write-Host "[OK]   $Message" }
 function Write-Fail([string]$Message) { Write-Host "[FAIL] $Message" }
+
+function Wait-ScriptClose {
+    # Keep the console window open so the user can read errors when the script
+    # is launched by double-click / Explorer. In non-interactive hosts Read-Host
+    # throws and is ignored.
+    try {
+        Write-Host ''
+        [void](Read-Host 'Press Enter to close')
+    } catch {
+        # Non-interactive host: ignore.
+    }
+}
 
 function Get-TrimmedOrEmpty([object]$Value) {
     if ($null -eq $Value) { return '' }
@@ -617,9 +629,26 @@ function Invoke-MkoCleaningRun([string]$ConfigFilePath) {
 }
 
 $script:ExitCode = 1
-$explicitConfigPath = $MyInvocation.BoundParameters.ContainsKey('ConfigPath')
+$explicitConfigPath = -not [string]::IsNullOrWhiteSpace($ConfigPath)
 
 try {
+    # Resolve script directory robustly. $PSScriptRoot can be empty in some launch
+    # contexts (e.g. certain PowerShell 5.1 invocation modes), which would break
+    # relative path resolution and made the old param default fail before the body ran.
+    $script:ScriptBaseDir = $PSScriptRoot
+    if ([string]::IsNullOrWhiteSpace($script:ScriptBaseDir) -and -not [string]::IsNullOrWhiteSpace($PSCommandPath)) {
+        $script:ScriptBaseDir = Split-Path -Parent $PSCommandPath
+    }
+    if ([string]::IsNullOrWhiteSpace($script:ScriptBaseDir)) {
+        $commandPath = $MyInvocation.MyCommand.Path
+        if (-not [string]::IsNullOrWhiteSpace($commandPath)) {
+            $script:ScriptBaseDir = Split-Path -Parent $commandPath
+        }
+    }
+    if ([string]::IsNullOrWhiteSpace($script:ScriptBaseDir)) {
+        $script:ScriptBaseDir = (Get-Location).Path
+    }
+
     Write-Step 'mko_data_cleaner minimal run (INI-driven)'
 
     if ($explicitConfigPath) {
@@ -631,10 +660,9 @@ try {
         $script:ExitCode = Invoke-MkoCleaningRun -ConfigFilePath $configPathResolved
     }
     else {
-        $defaultConfigPath = Join-Path $PSScriptRoot '02-run-cleaning.ini'
-        $iniFiles = @(Get-ChildItem -LiteralPath $PSScriptRoot -File -Filter '02-run-cleaning*.ini' -ErrorAction SilentlyContinue | Sort-Object Name)
+        $iniFiles = @(Get-ChildItem -LiteralPath $script:ScriptBaseDir -File -Filter '02-run-cleaning*.ini' -ErrorAction SilentlyContinue | Sort-Object Name)
         if ($iniFiles.Count -eq 0) {
-            throw "No config files found in '$PSScriptRoot' matching '02-run-cleaning*.ini'."
+            throw "No config files found in '$script:ScriptBaseDir' matching '02-run-cleaning*.ini'."
         }
 
         $selectedConfigs = @()
@@ -704,11 +732,6 @@ catch {
 
 Write-Host ''
 Write-Host "Exit code: $($script:ExitCode)"
-try {
-    Write-Host ''
-    [void](Read-Host 'Press Enter to close')
-} catch {
-    # Non-interactive host: ignore.
-}
+Wait-ScriptClose
 exit $script:ExitCode
 
